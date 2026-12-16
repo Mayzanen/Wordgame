@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -24,7 +25,11 @@ public final class FinnishLexicon {
     }
 
     public boolean acceptsGuess(String guess) {
-        return FinnishWord.normalize(guess).filter(validGuesses::contains).isPresent();
+        return normalizeGuess(guess).isPresent();
+    }
+
+    public Optional<String> normalizeGuess(String guess) {
+        return FinnishWord.normalize(guess).filter(validGuesses::contains);
     }
 
     public List<String> answers() {

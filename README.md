@@ -1,6 +1,6 @@
 # Finnish word game
 
-An original Finnish five-letter guessing game. The Java 21 / Spring Boot backend currently contains the word lists and scoring engine. Run the tests from `server/` using the included Maven Wrapper and a Java 21 JDK.
+An original Finnish five-letter guessing game. The Java 21 / Spring Boot backend serves a shared daily puzzle, saves anonymous progress in MongoDB, and scores guesses using the bundled Finnish lexicon. Run the unit tests from `server/` using the Maven Wrapper and a Java 21 JDK.
 
 ```powershell
 cd server
@@ -18,6 +18,30 @@ $env:MAVEN_USER_HOME = (Resolve-Path '..\.local').Path
 These settings apply to the current PowerShell session. On a fresh checkout, use an installed Java 21 JDK and the regular `verify` command above.
 
 On Linux or macOS, run `sh ./mvnw verify` from `server/`. The build packages the application as `target/word-game-server-0.1.0-SNAPSHOT.jar`.
+
+## Daily puzzle API
+
+Start the local MongoDB service from the project root with `docker compose up -d mongo`. Then run `./mvnw spring-boot:run` from `server/` (`.\mvnw.cmd spring-boot:run` in PowerShell). This serves the API at `http://localhost:8080`. Set `SANULI_MONGODB_URI` to use another database.
+
+| Request | Result |
+| --- | --- |
+| `POST /api/games` with `{"mode":"DAILY"}` | `201` starts a board. Repeating the request with the same cookie returns the saved board with `200`. |
+| `GET /api/games/{id}` | `200` reads the saved board. Missing or inaccessible games return `404`. |
+| `POST /api/games/{id}/guesses` with `{"word":"KATTO","expectedRevision":0}` | `200` returns the updated board. Invalid words return `422`. A stale revision or closed game returns `409`. |
+
+Use `Content-Type: application/json` for POST requests and accept `application/json` responses. A board contains `id`, `mode`, `puzzleDate`, `status`, `revision`, and `guesses`. Submitted rows contain `word` and five `tiles`. Only won or lost boards include `answer`. Send the revision from the last board response as a JSON integer. After a conflict or timeout, read the saved board before retrying.
+
+Browser clients should start and resume through the same-origin `startDailyGame()` helper. It uses [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) on HTTPS or localhost to let the first tab establish the anonymous cookie before other tabs open the board. API clients that call the endpoint directly should complete the first start request and retain its cookie before sending additional starts.
+
+```js
+import { startDailyGame } from "/daily-session.js";
+
+const board = await startDailyGame();
+```
+
+The daily date changes at midnight in `Europe/Helsinki`. An unfinished board from an earlier date is read-only and reports `EXPIRED`. MongoDB retains game records for 180 days. The browser cookie is scoped to the site and marked `Secure`, `HttpOnly`, and `SameSite=Lax`. Serve the API over HTTPS away from localhost.
+
+With MongoDB running, use `./mvnw -Pmongo-it verify` (or `.\mvnw.cmd -Pmongo-it verify`) from `server/` to run the HTTP and MongoDB integration tests. They use a temporary database. Set `SANULI_TEST_MONGODB_URI` to point them at a different test instance.
 
 ## Finnish word lists
 
