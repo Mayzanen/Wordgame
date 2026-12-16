@@ -1,0 +1,9 @@
+Word data adapted from Nykysuomen sanalista 2024, Kotimaisten kielten keskus (Kotus),
+UTF-8 release updated 11 April 2025.
+
+Source: https://kotus.fi/sanakirjat/kielitoimiston-sanakirja/nykysuomen-sana-aineistot/nykysuomen-sanalista/
+License: Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/
+
+Changes: kept eligible five-letter headwords, excluded spelling code 100, normalized
+and uppercased the words, removed metadata and duplicates, and sorted the output.
+The curated answers are a handpicked subset of the filtered headwords.

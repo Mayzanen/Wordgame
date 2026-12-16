@@ -1,0 +1,6 @@
+/.local/
+/server/target/
+
+/.idea/
+/.vs/
+*.iml

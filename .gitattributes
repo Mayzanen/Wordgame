@@ -1,0 +1,4 @@
+/server/mvnw text eol=lf
+/server/mvnw.cmd text eol=crlf
+/server/pom.xml text eol=lf
+/server/src/main/resources/lexicon/*.txt text eol=lf
