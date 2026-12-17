@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DailyGameApiIT {
     private static final String DAILY = "{\"mode\":\"DAILY\"}";
+    private static final String TEST_DATABASE_PREFIX = "sanahetki_it_";
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final MutableClock CLOCK = new MutableClock();
     private static ConfigurableApplicationContext app;
@@ -47,14 +48,15 @@ class DailyGameApiIT {
 
     @BeforeAll
     static void startServer() {
-        String uri = System.getenv().getOrDefault("SANULI_TEST_MONGODB_URI",
+        String uri = System.getenv().getOrDefault("SANAHETKI_TEST_MONGODB_URI",
                 "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=5000");
-        String database = "sanuli_it_" + UUID.randomUUID().toString().replace("-", "");
+        String database = TEST_DATABASE_PREFIX + UUID.randomUUID().toString().replace("-", "");
         var application = new SpringApplication(WordGameApplication.class);
         application.addInitializers(context -> ((GenericApplicationContext) context)
                 .registerBean("testClock", Clock.class, () -> CLOCK, definition -> definition.setPrimary(true)));
         app = application.run("--spring.mongodb.uri=" + uri, "--spring.mongodb.database=" + database,
-                "--server.address=127.0.0.1", "--server.port=0");
+                "--server.address=127.0.0.1", "--server.port=0",
+                "--SANAHETKI_PREVIOUS_COOKIE_NAME=__Host-previous-game");
         mongo = app.getBean(MongoTemplate.class);
         assertEquals(database, mongo.getDb().getName());
         int port = ((WebServerApplicationContext) app).getWebServer().getPort();
@@ -66,7 +68,7 @@ class DailyGameApiIT {
     static void stopServer() {
         if (app != null) {
             try {
-                if (mongo != null && mongo.getDb().getName().startsWith("sanuli_it_")) {
+                if (mongo != null && mongo.getDb().getName().startsWith(TEST_DATABASE_PREFIX)) {
                     mongo.getDb().drop();
                 }
             } finally {
@@ -87,10 +89,30 @@ class DailyGameApiIT {
     }
 
     @Test
+    void previousCookieResumesSavedProgressAndIsReissuedUnderTheCurrentName() {
+        Reply started = start();
+        String oldCookie = started.cookie().replace("__Host-sanahetki=", "__Host-previous-game=");
+        Reply scored = send(started.path() + "/guesses", oldCookie, guess("KATTO", 0));
+        assertEquals(200, scored.code());
+        assertEquals(1, scored.body().get("revision").asInt());
+        assertEquals("KATTO", scored.body().get("guesses").get(0).get("word").asString());
+        assertEquals(scored.body(), send(started.path(), oldCookie, null).body());
+
+        Reply resumed = send("/api/games", oldCookie, DAILY);
+        assertEquals(200, resumed.code());
+        assertEquals(scored.body(), resumed.body());
+        assertEquals(started.cookie(), resumed.cookie());
+        assertEquals(scored.body(), send(started.path(), resumed.cookie(), null).body());
+
+        Reply other = start();
+        assertEquals(404, send(started.path(), oldCookie + "; " + other.cookie(), null).code());
+    }
+
+    @Test
     void resumesProgressAndKeepsItPrivateToTheCookie() {
         Reply started = start();
         String setCookie = started.header("set-cookie");
-        assertTrue(setCookie.startsWith("__Host-sanuli="));
+        assertTrue(setCookie.startsWith("__Host-sanahetki="));
         assertTrue(setCookie.contains("; Secure") && setCookie.contains("; HttpOnly")
                 && setCookie.contains("; SameSite=Lax") && setCookie.contains("; Path=/"));
         assertEquals("no-store", started.header("cache-control"));
@@ -211,6 +233,28 @@ class DailyGameApiIT {
         }
         assertEquals("LOST", lost.body().get("status").asString());
         assertEquals("TAKKA", lost.body().get("answer").asString());
+    }
+
+    @Test
+    void staticAssetsDoNotUseTheReproducibleBuildTimestampForRevalidation() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(server.resolve("/daily-session.js"))
+                .header("If-Modified-Since", "Wed, 01 Jan 2042 00:00:00 GMT").build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode());
+        assertTrue(response.headers().firstValue("Last-Modified").isEmpty());
+        assertEquals("no-cache", response.headers().firstValue("Cache-Control").orElseThrow());
+        assertTrue(response.body().contains("startDailyGame"));
+    }
+
+    @Test
+    void fingerprintedAssetsUseLongLivedImmutableCaching() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(server.resolve("/assets/cache-probe-test-a1b2c3.js")).build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode());
+        String cache = response.headers().firstValue("Cache-Control").orElseThrow();
+        assertTrue(cache.contains("max-age=31536000") && cache.contains("public") && cache.contains("immutable"));
     }
 
     private static Reply start() {

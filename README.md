@@ -1,6 +1,26 @@
-# Finnish word game
+# Sanahetki
 
-An original Finnish five-letter guessing game. The Java 21 / Spring Boot backend serves a shared daily puzzle, saves anonymous progress in MongoDB, and scores guesses using the bundled Finnish lexicon. Run the unit tests from `server/` using the Maven Wrapper and a Java 21 JDK.
+Sanahetki is a Finnish five-letter guessing game inspired by [Sanuli](https://sanuli.fi/). The React and TypeScript frontend connects to a Java 21 / Spring Boot backend that serves a shared daily puzzle, saves anonymous progress in MongoDB, and scores guesses using the bundled Finnish lexicon.
+
+## Play locally
+
+Start MongoDB with `docker compose up -d mongo` from the project root. Start the API with `./mvnw spring-boot:run` from `server/` (`.\mvnw.cmd spring-boot:run` in PowerShell). In another terminal, with Node.js 24 or newer:
+
+```text
+cd web
+npm ci
+npm run dev
+```
+
+Open `http://localhost:5173`. Vite proxies `/api` and `/daily-session.js` to Spring on port 8080, so the browser uses the same origin for both. Set `SANAHETKI_API_ORIGIN` before starting Vite to use a different local API URL.
+
+Type on the focused board or tap the on-screen keys to fill one tile at a time. Backspace removes the last letter, and Enter or **Arvaa** submits five letters. The board does not accept pasted guesses.
+
+For a single deployable artifact, run `npm run build` in `web/`, then `./mvnw -Prelease clean package` in `server/` (`.\mvnw.cmd -Prelease clean package` on Windows). The release profile requires the built frontend. The resulting JAR serves the UI and API together on port 8080. Use HTTPS for a deployed instance.
+
+## Verification
+
+Run the backend unit tests from `server/` using the Maven Wrapper and a Java 21 JDK.
 
 ```powershell
 cd server
@@ -19,9 +39,11 @@ These settings apply to the current PowerShell session. On a fresh checkout, use
 
 On Linux or macOS, run `sh ./mvnw verify` from `server/`. The build packages the application as `target/word-game-server-0.1.0-SNAPSHOT.jar`.
 
+With MongoDB and the API running, run `npx playwright install chromium` once and `npm run test:e2e` from `web/`. Playwright starts its own Vite server, exercises the real API, and uses controlled browser fixtures for scoring announcements and midnight rollover. Set `SANAHETKI_E2E_URL` to test an already running packaged app instead. Each test uses a fresh browser session.
+
 ## Daily puzzle API
 
-Start the local MongoDB service from the project root with `docker compose up -d mongo`. Then run `./mvnw spring-boot:run` from `server/` (`.\mvnw.cmd spring-boot:run` in PowerShell). This serves the API at `http://localhost:8080`. Set `SANULI_MONGODB_URI` to use another database.
+Start the local MongoDB service from the project root with `docker compose up -d mongo`. Then run `./mvnw spring-boot:run` from `server/` (`.\mvnw.cmd spring-boot:run` in PowerShell). This serves the API at `http://localhost:8080`. Set `SANAHETKI_MONGODB_URI` to use another database.
 
 | Request | Result |
 | --- | --- |
@@ -41,7 +63,9 @@ const board = await startDailyGame();
 
 The daily date changes at midnight in `Europe/Helsinki`. An unfinished board from an earlier date is read-only and reports `EXPIRED`. MongoDB retains game records for 180 days. The browser cookie is scoped to the site and marked `Secure`, `HttpOnly`, and `SameSite=Lax`. Serve the API over HTTPS away from localhost.
 
-With MongoDB running, use `./mvnw -Pmongo-it verify` (or `.\mvnw.cmd -Pmongo-it verify`) from `server/` to run the HTTP and MongoDB integration tests. They use a temporary database. Set `SANULI_TEST_MONGODB_URI` to point them at a different test instance.
+When upgrading an installation with saved games, set `SANAHETKI_MONGODB_URI` to the previous database URI, including its database name, and `SANAHETKI_PREVIOUS_COOKIE_NAME` to the previous `__Host-` cookie name. On the same origin, starting or resuming a game migrates its existing token to the Sanahetki cookie. Fresh installations can leave the previous cookie setting unset.
+
+With MongoDB running, use `./mvnw -Pmongo-it verify` (or `.\mvnw.cmd -Pmongo-it verify`) from `server/` to run the HTTP and MongoDB integration tests. They use a temporary database. Set `SANAHETKI_TEST_MONGODB_URI` to point them at a different test instance.
 
 ## Finnish word lists
 

@@ -1,10 +1,11 @@
 package fi.sanapeli.daily;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.util.WebUtils;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
@@ -31,14 +33,19 @@ import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
 @RestController
 @RequestMapping(path = "/api/games", produces = APPLICATION_JSON_VALUE)
 class DailyGameController {
-    private static final String COOKIE = "__Host-sanuli";
+    private static final String COOKIE = "__Host-sanahetki";
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{43}");
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final DailyGames games;
+    private final String previousCookieName;
 
-    DailyGameController(DailyGames games) {
+    DailyGameController(DailyGames games, @Value("${SANAHETKI_PREVIOUS_COOKIE_NAME:}") String previousCookieName) {
+        if (!previousCookieName.isEmpty() && !previousCookieName.matches("__Host-[A-Za-z0-9_-]+")) {
+            throw new IllegalArgumentException("The previous session cookie must have a valid __Host- name");
+        }
         this.games = games;
+        this.previousCookieName = previousCookieName;
     }
 
     @ModelAttribute
@@ -47,11 +54,11 @@ class DailyGameController {
     }
 
     @PostMapping(consumes = APPLICATION_JSON_VALUE)
-    ResponseEntity<DailyGames.GameView> start(@CookieValue(name = COOKIE, required = false) String cookie,
-                                              @RequestBody StartRequest request) {
+    ResponseEntity<DailyGames.GameView> start(HttpServletRequest http, @RequestBody StartRequest request) {
         if (!"DAILY".equals(request.mode())) {
             throw new ResponseStatusException(BAD_REQUEST, "Mode must be DAILY");
         }
+        String cookie = sessionToken(http);
         String token = validToken(cookie) ? cookie : newToken();
         DailyGames.Started started = games.start(ownerKey(token));
         ResponseCookie identity = ResponseCookie.from(COOKIE, token).path("/").httpOnly(true)
@@ -63,18 +70,26 @@ class DailyGameController {
     }
 
     @GetMapping("/{id}")
-    DailyGames.GameView get(@CookieValue(name = COOKIE, required = false) String cookie, @PathVariable String id) {
-        return games.get(ownerKey(cookie), id);
+    DailyGames.GameView get(HttpServletRequest http, @PathVariable String id) {
+        return games.get(ownerKey(sessionToken(http)), id);
     }
 
     @PostMapping(path = "/{id}/guesses", consumes = APPLICATION_JSON_VALUE)
-    DailyGames.GameView guess(@CookieValue(name = COOKIE, required = false) String cookie, @PathVariable String id,
+    DailyGames.GameView guess(HttpServletRequest http, @PathVariable String id,
                                @RequestBody GuessRequest request) {
         JsonNode revision = request.expectedRevision();
         if (revision == null || !revision.isInt() || revision.intValue() < 0) {
             throw new ResponseStatusException(BAD_REQUEST, "Expected a non-negative revision");
         }
-        return games.submit(ownerKey(cookie), id, request.word(), revision.intValue());
+        return games.submit(ownerKey(sessionToken(http)), id, request.word(), revision.intValue());
+    }
+
+    private String sessionToken(HttpServletRequest http) {
+        var cookie = WebUtils.getCookie(http, COOKIE);
+        if (cookie == null && !previousCookieName.isEmpty()) {
+            cookie = WebUtils.getCookie(http, previousCookieName);
+        }
+        return cookie == null ? null : cookie.getValue();
     }
 
     private static String ownerKey(String token) {
