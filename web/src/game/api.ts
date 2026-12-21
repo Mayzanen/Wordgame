@@ -2,29 +2,29 @@ export type Tile = 'EXACT' | 'PRESENT' | 'ABSENT';
 
 export type Guess = { word: string; tiles: Tile[] };
 
+export type Mode = 'DAILY' | 'TRAINING';
+
 export type Board = {
   id: string;
-  mode: 'DAILY';
-  puzzleDate: string;
   status: 'OPEN' | 'WON' | 'LOST' | 'EXPIRED';
   revision: number;
   guesses: Guess[];
   answer?: string;
-};
+} & ({ mode: 'DAILY'; puzzleDate: string } | { mode: 'TRAINING' });
 
 export class ApiError extends Error {
   constructor(readonly status: number) {
-    super(`Daily puzzle API returned HTTP ${status}`);
+    super(`Game API returned HTTP ${status}`);
   }
 }
 
 let helperAttempt = 0;
 
-export async function openDailyGame(): Promise<Board> {
+export async function startGame(mode: Mode, previousGameId?: string): Promise<Board> {
   // Spring serves the helper at this URL. Vite proxies it unchanged in development.
   const helperUrl = helperAttempt ? `/daily-session.js?retry=${helperAttempt}` : '/daily-session.js';
   const signal = AbortSignal.timeout(10_000);
-  const session: { startDailyGame(): Promise<Board> } = await Promise.race([
+  const session: { startGame(mode: Mode, previousGameId?: string): Promise<Board> } = await Promise.race([
     import(/* @vite-ignore */ helperUrl),
     new Promise<never>((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -34,7 +34,7 @@ export async function openDailyGame(): Promise<Board> {
     helperAttempt++;
     throw error;
   });
-  return session.startDailyGame();
+  return session.startGame(mode, previousGameId);
 }
 
 async function requestBoard(path: string, payload?: { word: string; expectedRevision: number }): Promise<Board> {

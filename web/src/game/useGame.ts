@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, openDailyGame, readBoard, submitGuess } from './api';
-import type { Board } from './api';
+import { ApiError, readBoard, startGame, submitGuess } from './api';
+import type { Board, Mode } from './api';
 
 type Activity = 'opening' | 'submitting' | 'checking' | null;
 type Recovery = { kind: 'refresh'; attemptedWord?: string } | { kind: 'session-lost' };
@@ -8,6 +8,7 @@ type Recovery = { kind: 'refresh'; attemptedWord?: string } | { kind: 'session-l
 export const wordLength = 5;
 const letterKey = /^[A-Za-zÅÄÖåäö]$/;
 const sessionUnavailable = 'Peli-istunto ei ole käytettävissä. Tarkista selaimen evästeasetukset ennen uuden pelin aloittamista.';
+const trainingBoardKey = 'sanahetki:training-board';
 const helsinkiCalendar = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Europe/Helsinki', year: 'numeric', month: '2-digit', day: '2-digit',
 });
@@ -16,13 +17,34 @@ function missingSession(error: unknown) {
   return error instanceof ApiError && error.status === 404;
 }
 
-export function useDailyGame() {
+async function resumeTrainingBoard() {
+  let id: string | null;
+  try {
+    id = sessionStorage.getItem(trainingBoardKey);
+  } catch {
+    return null;
+  }
+  if (!id) return null;
+  try {
+    const saved = await readBoard(id);
+    return saved.mode === 'TRAINING' ? saved : null;
+  } catch (error) {
+    if (missingSession(error)) return null;
+    throw error;
+  }
+}
+
+export function useGame(mode: Mode) {
   const [board, setBoard] = useState<Board | null>(null);
   const [{ draft, message }, setEntry] = useState<{ draft: string[]; message: string }>({ draft: [], message: '' });
   const [activity, setActivity] = useState<Activity>('opening');
   const [recovery, setRecovery] = useState<Recovery | null>(null);
   const [nextDay, setNextDay] = useState(false);
   const inFlight = useRef(false);
+  const unavailableMessage = mode === 'TRAINING'
+    ? 'Harjoitus ei ole käytettävissä. Voit aloittaa uuden harjoituksen.' : sessionUnavailable;
+  const openFailedMessage = mode === 'TRAINING'
+    ? 'Harjoitusta ei voitu avata. Yritä uudelleen.' : 'Päivän sanaa ei voitu avata. Yritä uudelleen.';
 
   const setMessage = useCallback((message: string) => {
     setEntry((entry) => ({ ...entry, message }));
@@ -37,34 +59,45 @@ export function useDailyGame() {
     setActivity(null);
   }, []);
 
-  const open = useCallback(async () => {
+  const open = useCallback(async (resume = false, previousGameId?: string) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setActivity('opening');
     setMessage('');
     try {
-      const started = await openDailyGame();
-      // Confirm the browser stored the cookie before treating the game as playable.
-      setBoard(await readBoard(started.id));
+      let current: Board | null = mode === 'TRAINING' && resume ? await resumeTrainingBoard() : null;
+      if (!current) {
+        const started = await startGame(mode, previousGameId);
+        // Confirm the browser stored the cookie before treating the game as playable.
+        current = await readBoard(started.id);
+      }
+      if (current.mode === 'TRAINING') {
+        try {
+          sessionStorage.setItem(trainingBoardKey, current.id);
+        } catch {
+          // A storage restriction only prevents resuming after this page is left.
+        }
+      }
+      setBoard(current);
       clearDraft();
       setRecovery(null);
       setNextDay(false);
     } catch (error) {
       if (missingSession(error)) {
         setRecovery({ kind: 'session-lost' });
-        setMessage(sessionUnavailable);
+        setMessage(unavailableMessage);
       } else {
         setMessage(navigator.locks
-          ? 'Päivän sanaa ei voitu avata. Yritä uudelleen.'
+          ? openFailedMessage
           : 'Avaa peli ajantasaisella selaimella HTTPS-osoitteessa tai localhostissa.');
       }
     } finally {
       finish();
     }
-  }, [clearDraft, finish, setMessage]);
+  }, [clearDraft, finish, mode, openFailedMessage, setMessage, unavailableMessage]);
 
   useEffect(() => {
-    void open();
+    void open(true);
   }, [open]);
 
   const reconcile = useCallback(async (snapshot: Board, attemptedWord?: string) => {
@@ -75,7 +108,8 @@ export function useDailyGame() {
         .slice(snapshot.guesses.length).some(({ word }) => word === attemptedWord);
       setBoard(current);
       setRecovery(null);
-      setNextDay(current.status !== 'OPEN' && current.puzzleDate < helsinkiCalendar.format(new Date()));
+      setNextDay(current.mode === 'DAILY' && current.status !== 'OPEN'
+        && current.puzzleDate < helsinkiCalendar.format(new Date()));
       if (guessWasSaved) clearDraft();
       setMessage(attemptedWord && !guessWasSaved && current.status === 'OPEN'
         ? current.revision === snapshot.revision
@@ -85,19 +119,20 @@ export function useDailyGame() {
     } catch (error) {
       if (missingSession(error)) {
         setRecovery({ kind: 'session-lost' });
-        setMessage(sessionUnavailable);
+        setMessage(unavailableMessage);
       } else {
         setRecovery({ kind: 'refresh', attemptedWord });
         setMessage('Pelilautaa ei voitu tarkistaa. Päivitä pelilauta ennen uutta arvausta.');
       }
     }
-  }, [clearDraft, setMessage]);
+  }, [clearDraft, setMessage, unavailableMessage]);
 
   useEffect(() => {
-    if (!board || nextDay || recovery || board.status === 'EXPIRED') return;
+    if (!board || board.mode !== 'DAILY' || nextDay || recovery || board.status === 'EXPIRED') return;
+    const { puzzleDate } = board;
     function checkDate() {
       if (!board || inFlight.current || document.visibilityState === 'hidden'
-        || helsinkiCalendar.format(new Date()) <= board.puzzleDate) return;
+        || helsinkiCalendar.format(new Date()) <= puzzleDate) return;
       inFlight.current = true;
       void reconcile(board).finally(finish);
     }
@@ -147,7 +182,7 @@ export function useDailyGame() {
         setMessage('Sanaa ei löydy sanalistasta. Kokeile toista sanaa.');
       } else if (missingSession(error)) {
         setRecovery({ kind: 'session-lost' });
-        setMessage(sessionUnavailable);
+        setMessage(unavailableMessage);
       } else {
         await reconcile(board, word);
       }

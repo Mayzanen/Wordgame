@@ -1,4 +1,10 @@
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
+
+export const instructionsCookie = 'sanahetki-ohjeet';
+
+export async function skipInstructions(context: BrowserContext, url: string) {
+  await context.addCookies([{ name: instructionsCookie, value: '1', url }]);
+}
 
 export const gameBoard = (page: Page) => page.getByRole('table', { name: 'Pelilauta' });
 export const draftRow = (page: Page) => page.getByRole('row', { name: 'Nykyinen arvaus' });

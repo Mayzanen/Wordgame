@@ -1,21 +1,45 @@
-import { expect, test } from '@playwright/test';
+import { expect, test as base } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { draftRow, emptyDraft, gameBoard, gameKeyboard, typeLetters } from './game-input';
+import { draftRow, emptyDraft, gameBoard, gameKeyboard, skipInstructions, typeLetters } from './game-input';
 import { pendingSignal } from './pending-signal';
 
-function lexiconFile(name: string) {
-  return readFileSync(new URL(`../../server/src/main/resources/lexicon/${name}.txt`, import.meta.url), 'utf8')
-    .trim().split(/\r?\n/);
+const activeWords = readFileSync(
+  process.env.SANAHETKI_E2E_WORD_LIST ?? new URL('../../server/src/main/resources/lexicon/valid-guesses.txt', import.meta.url),
+  'utf8',
+).trim().split(/\r?\n/).map((word) => word.trim().normalize('NFC').toUpperCase());
+const accentedWord = activeWords.find((word) => word.includes('Ä')) ?? activeWords[0];
+const candidates = [accentedWord, ...activeWords.filter((word) => word !== accentedWord).slice(0, 6)];
+
+function sixGuesses(words: string[]) {
+  return Array.from({ length: 6 }, (_, index) => words[index % words.length]);
 }
 
-const curated = lexiconFile('curated-answers');
-const nonAnswers = lexiconFile('valid-guesses').filter((word) => !curated.includes(word));
-const firstWord = nonAnswers.find((word) => word.includes('Ä')) ?? nonAnswers[0];
-const losingGuesses = [firstWord, ...nonAnswers.filter((word) => word !== firstWord).slice(0, 5)];
+const test = base.extend<{ losingGuesses: string[] }>({
+  losingGuesses: async ({ request }, use) => {
+    // Test the candidate guesses on a separate anonymous board so these tests work on any puzzle date.
+    const started = await request.post('/api/games', { data: { mode: 'DAILY' } });
+    expect(started.status()).toBe(201);
+    const cookie = started.headers()['set-cookie'].split(';', 1)[0];
+    const { id } = await started.json();
+    let winner: string | undefined;
+    for (const [expectedRevision, word] of candidates.slice(0, 6).entries()) {
+      const scored = await request.post(`/api/games/${id}/guesses`, {
+        headers: { Cookie: cookie }, data: { word, expectedRevision },
+      });
+      expect(scored.ok()).toBe(true);
+      if ((await scored.json()).status === 'WON') {
+        winner = word;
+        break;
+      }
+    }
+    await use(sixGuesses(candidates.filter((word) => word !== winner)));
+  },
+});
 
 // Keep real-clock games on one puzzle. The controlled-clock suite exercises rollover itself.
-test.beforeEach(async ({}, testInfo) => {
+test.beforeEach(async ({ context, baseURL }, testInfo) => {
+  await skipInstructions(context, baseURL!);
   const [hour, minute, second] = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/Helsinki', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   }).format(new Date()).split(':').map(Number);
@@ -37,7 +61,8 @@ function expectedMarks(word: string, answer: string) {
   });
 }
 
-test('plays the daily puzzle, reconciles two tabs and resumes after reload', async ({ page, context }) => {
+test('plays the daily puzzle, reconciles two tabs and resumes after reload', async ({ page, context, losingGuesses }) => {
+  const firstWord = losingGuesses[0];
   const secondTab = await context.newPage();
   await Promise.all([page.goto('/'), secondTab.goto('/')]);
 
@@ -95,7 +120,6 @@ test('plays the daily puzzle, reconciles two tabs and resumes after reload', asy
   await expect(page.getByRole('status')).toHaveText(/Päivän sana oli [A-ZÅÄÖ]{5}\./);
   await expect(keyboard).toHaveCount(0);
   const answer = await page.locator('.answer strong').textContent();
-  expect(curated).toContain(answer);
   for (const [index, guess] of losingGuesses.entries()) {
     const cells = page.getByRole('row', { name: `Arvaus ${index + 1}: ${guess}` }).getByRole('cell');
     expect(await cells.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-mark'))))
@@ -103,8 +127,73 @@ test('plays the daily puzzle, reconciles two tabs and resumes after reload', asy
   }
 });
 
+test('switches modes, resumes both boards, and starts another training round', async ({ page, losingGuesses }) => {
+  const firstWord = losingGuesses[0];
+  await page.goto('/');
+  await expect(gameKeyboard(page)).toBeVisible();
+  await typeLetters(page, firstWord);
+  await page.keyboard.press('Enter');
+  const dailyGuess = page.getByRole('row', { name: `Arvaus 1: ${firstWord}` });
+  await expect(dailyGuess).toBeVisible();
+
+  const training = page.getByRole('link', { name: 'Harjoittelu' });
+  const daily = page.getByRole('link', { name: 'Päivän sana', exact: true });
+  const result = page.getByRole('status');
+  const opened = page.waitForResponse((response) =>
+    response.url().endsWith('/api/games') && response.request().method() === 'POST');
+  await training.click();
+  const { id: firstTrainingId } = await (await opened).json();
+  await expect(training).toHaveAttribute('aria-current', 'page');
+  await expect(draftRow(page)).toHaveText('');
+  await expect(dailyGuess).toHaveCount(0);
+
+  const practiceGuesses = sixGuesses(candidates.filter((word) => word !== firstWord));
+  await typeLetters(page, practiceGuesses[0]);
+  await page.keyboard.press('Enter');
+  const practiceGuess = page.getByRole('row', { name: `Arvaus 1: ${practiceGuesses[0]}` });
+  await expect(practiceGuess).toBeVisible();
+  if (await gameKeyboard(page).count() === 0) await expect(result).toBeFocused();
+
+  await daily.click();
+  await expect(daily).toHaveAttribute('aria-current', 'page');
+  await expect(dailyGuess).toBeVisible();
+  await expect(practiceGuess).toHaveCount(0);
+  await training.click();
+  await expect(practiceGuess).toBeVisible();
+  await page.reload();
+  await expect(practiceGuess).toBeVisible();
+
+  for (const [index, word] of practiceGuesses.slice(1).entries()) {
+    if (await gameKeyboard(page).count() === 0) break;
+    await typeLetters(page, word);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('row', { name: `Arvaus ${index + 2}: ${word}` })).toBeVisible();
+    if (await gameKeyboard(page).count() === 0) await expect(result).toBeFocused();
+  }
+  await expect(result).toContainText(/Arvaukset loppuivat\.|Ratkaisit sanan/);
+  const previousAnswer = (await page.locator('.answer strong').textContent())!;
+  expect(activeWords).toContain(previousAnswer);
+
+  const replayed = page.waitForResponse((response) =>
+    response.url().endsWith('/api/games') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Uusi harjoitus' }).click();
+  const replay = await replayed;
+  expect(replay.request().postDataJSON()).toEqual({ mode: 'TRAINING', previousGameId: firstTrainingId });
+  expect((await replay.json()).id).not.toBe(firstTrainingId);
+  await expect(gameBoard(page)).toBeFocused();
+  await expect(draftRow(page)).toHaveText('');
+  await expect(page.getByText('0 / 6 arvattu')).toBeVisible();
+  await expect(practiceGuess).toHaveCount(0);
+
+  await typeLetters(page, previousAnswer);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('row', { name: `Arvaus 1: ${previousAnswer}` })).toBeVisible();
+  await expect(draftRow(page)).toHaveText('');
+});
+
 for (const committed of [false, true]) {
-  test(`recovers an interrupted guess${committed ? ' that MongoDB saved' : ' without losing its draft'}`, async ({ page }) => {
+  test(`recovers an interrupted guess${committed ? ' that MongoDB saved' : ' without losing its draft'}`, async ({ page, losingGuesses }) => {
+    const firstWord = losingGuesses[0];
     await page.goto('/');
     await expect(gameKeyboard(page)).toBeVisible();
 
@@ -151,7 +240,8 @@ for (const committed of [false, true]) {
   });
 }
 
-test('requires a choice before replacing a board after cookie loss', async ({ page, context }) => {
+test('requires a choice before replacing a board after cookie loss', async ({ page, context, losingGuesses }) => {
+  const firstWord = losingGuesses[0];
   await page.goto('/');
   await expect(gameKeyboard(page)).toBeVisible();
   await typeLetters(page, firstWord);

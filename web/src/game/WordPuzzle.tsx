@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, Ref } from 'react';
-import type { Board, Guess, Tile } from './api';
-import { useDailyGame, wordLength } from './useDailyGame';
+import type { Board, Guess, Mode, Tile } from './api';
+import { useGame, wordLength } from './useGame';
 
 const attempts = 6;
+const instructionsCookie = 'sanahetki-ohjeet';
 const keyboardRows = ['QWERTYUIOPÅ', 'ASDFGHJKLÖÄ', 'ZXCVBNM'];
 const feedback: Record<Tile, { symbol: string; label: string; rank: number }> = {
   EXACT: { symbol: '✓', label: 'oikea kirjain oikeassa paikassa', rank: 3 },
@@ -19,13 +20,33 @@ function scoringSummary(guess: Guess, number: number) {
   return `Arvaus ${number}: ${guess.word}. ${tiles.join('. ')}.`;
 }
 
-function showActiveRow(board: HTMLDivElement | null) {
-  board?.querySelector('[data-current-row]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+function reveal(primary: Element | null, companion?: Element | null) {
+  if (!primary) return;
+  if (companion) {
+    const first = primary.getBoundingClientRect();
+    const second = companion.getBoundingClientRect();
+    const top = Math.min(first.top, second.top);
+    const bottom = Math.max(first.bottom, second.bottom);
+    const edge = 8;
+    const viewportBottom = document.documentElement.clientHeight - edge;
+    if (bottom - top <= viewportBottom - edge) {
+      if (top < edge) window.scrollBy(0, top - edge);
+      else if (bottom > viewportBottom) window.scrollBy(0, bottom - viewportBottom);
+      return;
+    }
+  }
+  primary.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
-function focusActiveRow(board: HTMLDivElement | null) {
+function showActiveRow(board: HTMLDivElement | null, feedback?: Element | null) {
+  const active = board?.querySelector('[data-current-row]') ?? null;
+  if (feedback) reveal(feedback, active);
+  else reveal(active);
+}
+
+function focusActiveRow(board: HTMLDivElement | null, feedback?: Element | null) {
   board?.focus({ preventScroll: true });
-  showActiveRow(board);
+  showActiveRow(board, feedback);
 }
 
 function GameBoard({ board, draft, acceptingKeys, boardRef, onKeyDown }: {
@@ -43,6 +64,7 @@ function GameBoard({ board, draft, acceptingKeys, boardRef, onKeyDown }: {
         const active = row === activeRow;
         return (
           <div className="board-row" role="row" key={row} data-current-row={active || undefined}
+            data-last-scored-row={(saved && row === (board?.guesses.length ?? 0) - 1) || undefined}
             aria-label={saved ? `Arvaus ${row + 1}: ${saved.word}` : active ? 'Nykyinen arvaus' : 'Tyhjä rivi'}>
             {Array.from({ length: wordLength }, (_, column) => {
               const letter = saved?.word[column] ?? (active ? draft[column] : undefined);
@@ -106,10 +128,15 @@ function Keyboard({ guesses, disabled, canSubmit, onKey, onSubmit }: {
   );
 }
 
-export function DailyPuzzle() {
-  const { board, draft, activity, message, recovery, nextDay, open, refresh, enterKey, submit } = useDailyGame();
+export function WordPuzzle({ mode }: { mode: Mode }) {
+  const { board, draft, activity, message, recovery, nextDay, open, refresh, enterKey, submit } = useGame(mode);
+  const [instructions, setInstructions] = useState<'welcome' | 'help' | null>(() =>
+    document.cookie.split(';').some((cookie) => cookie.trim() === `${instructionsCookie}=1`) ? null : 'welcome');
   const gameRef = useRef<HTMLElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
+  const helpRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const instructionsTitle = useRef<HTMLHeadingElement>(null);
   const summaryRef = useRef<HTMLDivElement>(null);
   const recoveryRef = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
@@ -119,7 +146,9 @@ export function DailyPuzzle() {
   const locked = activity !== null || recovery !== null;
   const acceptingKeys = ready && !locked;
   const canSubmit = acceptingKeys && draft.length === wordLength;
-  const status = activity === 'opening' ? 'Päivän sanaa haetaan…'
+  const training = mode === 'TRAINING';
+  const finished = board?.status === 'WON' || board?.status === 'LOST';
+  const status = activity === 'opening' ? training ? 'Harjoitusta haetaan…' : 'Päivän sanaa haetaan…'
     : activity === 'submitting' ? 'Arvausta tarkistetaan…'
       : activity === 'checking' ? 'Pelilautaa päivitetään…' : message;
   const latestGuess = board?.guesses.at(-1);
@@ -127,7 +156,34 @@ export function DailyPuzzle() {
   const recoveryLabel = recovery?.kind === 'session-lost' ? 'Aloita uusi peli'
     : recovery?.kind === 'refresh' ? 'Päivitä pelilauta'
       : rollover ? 'Avaa päivän peli'
-        : !board ? 'Yritä uudelleen' : null;
+        : !board ? 'Yritä uudelleen'
+          : training && finished ? 'Uusi harjoitus' : null;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!instructions || !dialog || dialog.open) return;
+    dialog.showModal();
+    instructionsTitle.current?.focus();
+    if (instructions === 'welcome') {
+      const secure = location.protocol === 'https:' ? '; Secure' : '';
+      document.cookie = `${instructionsCookie}=1; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
+    }
+  }, [instructions]);
+
+  useEffect(() => {
+    if (!acceptingKeys || instructions) return;
+
+    function focusBoardFromClick(event: MouseEvent) {
+      const target = event.target;
+      if (event.defaultPrevented || event.button !== 0 || !event.detail
+        || !(target instanceof Element) || target.closest('a, button, input, textarea, select, label, [contenteditable], dialog')
+        || window.getSelection()?.isCollapsed === false) return;
+      boardRef.current?.focus({ preventScroll: true });
+    }
+
+    document.addEventListener('click', focusBoardFromClick);
+    return () => document.removeEventListener('click', focusBoardFromClick);
+  }, [acceptingKeys, instructions]);
 
   useEffect(() => {
     function trackFocus(event: FocusEvent) {
@@ -143,10 +199,14 @@ export function DailyPuzzle() {
   useEffect(() => {
     if (activity || !restoreFocus.current) return;
     restoreFocus.current = false;
-    if (acceptingKeys) focusActiveRow(boardRef.current);
-    else if (recoveryRef.current) recoveryRef.current.focus();
-    else summaryRef.current?.focus();
-  }, [activity, acceptingKeys]);
+    const scored = boardRef.current?.querySelector('[data-last-scored-row]');
+    if (acceptingKeys) focusActiveRow(boardRef.current, message ? summaryRef.current : scored);
+    else if (recoveryRef.current && (!training || !finished || recovery)) recoveryRef.current.focus();
+    else {
+      summaryRef.current?.focus({ preventScroll: true });
+      reveal(summaryRef.current, scored);
+    }
+  }, [activity, acceptingKeys, training, finished, recovery, message]);
 
   useEffect(() => {
     const previous = lastFocused.current;
@@ -157,10 +217,18 @@ export function DailyPuzzle() {
   }, [activity, rollover]);
 
   useEffect(() => {
-    if (!acceptingKeys || !firstPlayableBoard.current) return;
+    if (instructions || !acceptingKeys || !firstPlayableBoard.current) return;
     firstPlayableBoard.current = false;
     if (document.activeElement === document.body) focusActiveRow(boardRef.current);
-  }, [acceptingKeys]);
+  }, [acceptingKeys, instructions]);
+
+  function closeInstructions() {
+    dialogRef.current?.close();
+    setInstructions(null);
+    if (instructions === 'help') helpRef.current?.focus();
+    else if (acceptingKeys) focusActiveRow(boardRef.current);
+    else if (!activity) (recoveryRef.current ?? summaryRef.current)?.focus();
+  }
 
   function submitDraft() {
     if (!canSubmit) return;
@@ -185,22 +253,25 @@ export function DailyPuzzle() {
   return (
     <>
       <header className="site-header">
-        <a className="brand" href="/">
-          <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
-          Sanahetki
-        </a>
-        <a className="help-link" href="#peliohjeet">Peliohjeet <span aria-hidden="true">↘</span></a>
+        <h1 className="site-title">
+          <a className="brand" href="/">
+            <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
+            Sanahetki
+          </a>
+        </h1>
+        <nav className="mode-nav" aria-label="Pelimuoto">
+          <a href="/" aria-current={training ? undefined : 'page'}>Päivän sana</a>
+          <a href="/?mode=training" aria-current={training ? 'page' : undefined}>Harjoittelu</a>
+        </nav>
+        <button className="help-button" ref={helpRef} type="button" aria-haspopup="dialog"
+          onClick={() => setInstructions('help')}>Peliohjeet</button>
       </header>
 
       <main className="layout">
-        <section className="intro" aria-labelledby="page-title">
-          <h1 id="page-title">Päivän <em>sana.</em></h1>
-          <p>Arvaa viisikirjaiminen sana. Sinulla on kuusi yritystä.</p>
-        </section>
-
-        <section className="game" ref={gameRef} aria-label="Päivän peli" onPaste={(event) => event.preventDefault()}>
+        <section className="game" ref={gameRef} aria-label={training ? 'Harjoituspeli' : 'Päivän peli'} onPaste={(event) => event.preventDefault()}>
           <div className="game-header">
-            {board ? <time dateTime={board.puzzleDate}>{dateFormat.format(new Date(`${board.puzzleDate}T12:00:00Z`))}</time> : <span />}
+            {board?.mode === 'DAILY'
+              && <time dateTime={board.puzzleDate}>{dateFormat.format(new Date(`${board.puzzleDate}T12:00:00Z`))}</time>}
             <span className="attempts">{board?.guesses.length ?? 0} / 6 arvattu</span>
           </div>
 
@@ -212,7 +283,7 @@ export function DailyPuzzle() {
             {!status && board?.status === 'WON' && <strong>Ratkaisit sanan {board.guesses.length}. arvauksella!</strong>}
             {!status && board?.status === 'LOST' && <strong>Arvaukset loppuivat.</strong>}
             {!status && rollover && <strong>Päivä vaihtui. Uusi sana odottaa.</strong>}
-            {!status && board?.answer && <span className="answer">Päivän sana oli <strong>{board.answer}</strong>.</span>}
+            {!status && board?.answer && <span className="answer">{training ? 'Sana oli' : 'Päivän sana oli'} <strong>{board.answer}</strong>.</span>}
           </div>
           <div className="sr-only" aria-live="polite" aria-atomic="true" id="latest-score">
             {latestGuess && board ? scoringSummary(latestGuess, board.guesses.length) : ''}
@@ -222,37 +293,39 @@ export function DailyPuzzle() {
           </div>
 
           {ready && (
-            <>
-              <p className="guess-controls" id="guess-controls">Kirjoita tai napauta kirjaimia. Lähetä Enterillä tai Arvaa-painikkeella.</p>
-              <Keyboard guesses={board.guesses} disabled={locked} canSubmit={canSubmit} onSubmit={submitDraft}
-                onKey={(key, pointerClick) => {
-                  if (enterKey(key) && pointerClick) boardRef.current?.focus({ preventScroll: true });
-                }} />
-            </>
+            <Keyboard guesses={board.guesses} disabled={locked} canSubmit={canSubmit} onSubmit={submitDraft}
+              onKey={(key, pointerClick) => {
+                if (enterKey(key) && pointerClick) boardRef.current?.focus({ preventScroll: true });
+              }} />
           )}
 
           {!activity && recoveryLabel && (
             <button className="action retry" type="button" ref={recoveryRef} onClick={() => {
               restoreFocus.current = true;
-              void (recovery?.kind === 'refresh' ? refresh() : open());
+              void (recovery?.kind === 'refresh' ? refresh() : open(!board && !recovery, board?.id));
             }}>
               {recoveryLabel}
             </button>
           )}
         </section>
-
-        <section className="instructions" id="peliohjeet" aria-labelledby="rules-title">
-          <h2 id="rules-title">Näin luet ruutuja</h2>
-          <ul>
-            {(Object.keys(feedback) as Tile[]).map((mark) => (
-              <li key={mark}>
-                <span className="legend-mark" data-mark={mark} aria-hidden="true">{feedback[mark].symbol}</span>
-                {feedback[mark].label}
-              </li>
-            ))}
-          </ul>
-        </section>
       </main>
+      <dialog className="instructions" ref={dialogRef} aria-labelledby="rules-title" onCancel={(event) => {
+        event.preventDefault();
+        closeInstructions();
+      }}>
+        <h2 id="rules-title" ref={instructionsTitle} tabIndex={-1}>Peliohjeet</h2>
+        <p>Arvaa viisikirjaiminen sana. Sinulla on kuusi yritystä.</p>
+        <p id="guess-controls">Kirjoita tai napauta kirjaimia. Lähetä Enterillä tai Arvaa-painikkeella.</p>
+        <ul aria-label="Ruutujen merkinnät">
+          {(Object.keys(feedback) as Tile[]).map((mark) => (
+            <li key={mark}>
+              <span className="legend-mark" data-mark={mark} aria-hidden="true">{feedback[mark].symbol}</span>
+              {feedback[mark].label}
+            </li>
+          ))}
+        </ul>
+        <button type="button" className="action" onClick={closeInstructions}>{instructions === 'welcome' ? 'Pelaa' : 'Sulje'}</button>
+      </dialog>
     </>
   );
 }

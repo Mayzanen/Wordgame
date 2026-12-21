@@ -1,29 +1,126 @@
 import { expect, test } from '@playwright/test';
-import type { Board } from '../src/daily/api';
-import { draftRow, gameBoard, gameKeyboard, typeLetters } from './game-input';
+import type { Board } from '../src/game/api';
+import { draftRow, emptyDraft, gameBoard, gameKeyboard, instructionsCookie, skipInstructions, typeLetters } from './game-input';
 import { pendingSignal } from './pending-signal';
 
 test.use({ hasTouch: true });
+
+test.beforeEach(async ({ context, baseURL }) => {
+  await skipInstructions(context, baseURL!);
+});
 
 function emptyBoard(id: string, puzzleDate: string): Board {
   return { id, puzzleDate, mode: 'DAILY', status: 'OPEN', revision: 0, guesses: [] };
 }
 
-test('enters one letter per tile without paste, announces scoring, and reflows at 200% text', async ({ page }) => {
+test('shows instructions once and reopens them without losing the draft', async ({ page, context }) => {
+  await context.clearCookies({ name: instructionsCookie });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addInitScript(() => {
+    document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; });
+  });
+  const daily = emptyBoard('welcome', '2099-12-17');
+  const training: Board = { id: 'welcome-training', mode: 'TRAINING', status: 'OPEN', revision: 0, guesses: [] };
+  await page.route('**/api/games', (route) =>
+    route.fulfill({ json: route.request().postDataJSON().mode === 'TRAINING' ? training : daily }));
+  await page.route('**/api/games/welcome', (route) => route.fulfill({ json: daily }));
+  await page.route('**/api/games/welcome-training', (route) => route.fulfill({ json: training }));
+
+  await page.goto('/');
+  const instructions = page.getByRole('dialog', { name: 'Peliohjeet' });
+  const help = page.getByRole('button', { name: 'Peliohjeet' });
+  const heading = instructions.getByRole('heading');
+  const play = instructions.getByRole('button', { name: 'Pelaa' });
+  await expect(instructions).toBeVisible();
+  await expect(heading).toBeFocused();
+  await expect(heading).toHaveCSS('outline-style', 'none');
+  await expect(instructions.getByRole('list')).toContainText('oikea kirjain oikeassa paikassa');
+  expect(await instructions.evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth)).toBe(0);
+  await page.keyboard.press('Tab');
+  await expect(play).toBeFocused();
+  await expect(play).toHaveCSS('outline-style', 'solid');
+  await page.keyboard.press('x');
+  await expect(page.locator('.board')).toHaveAttribute('aria-keyshortcuts', 'Enter Backspace');
+  await instructions.evaluate((dialog) => {
+    dialog.addEventListener('cancel', () => queueMicrotask(() => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
+    }), { once: true });
+  });
+  await page.keyboard.press('Escape');
+  await expect(gameBoard(page)).toBeFocused();
+  await expect(draftRow(page)).toHaveText('K');
+  expect(await context.cookies()).toContainEqual(expect.objectContaining({ name: instructionsCookie, value: '1' }));
+
+  await page.reload();
+  await expect(gameBoard(page)).toBeFocused();
+  await expect(instructions).toBeHidden();
+  await page.keyboard.press('k');
+  await expect(draftRow(page)).toHaveText('K');
+  await help.click();
+  await expect(instructions).toBeVisible();
+  await page.keyboard.press('a');
+  await page.keyboard.press('Escape');
+  await expect(instructions).toBeHidden();
+  await expect(help).toBeFocused();
+  await expect(draftRow(page)).toHaveText('K');
+
+  await page.getByRole('link', { name: 'Harjoittelu' }).click();
+  await expect(gameBoard(page)).toBeFocused();
+  await expect(instructions).toBeHidden();
+  await expect(page.getByRole('main')).not.toContainText('Harjoittelu');
+});
+
+test('resumes a first-guess training win and passes its id when replaying', async ({ page }) => {
+  let first: Board = { id: 'first-training', mode: 'TRAINING', status: 'OPEN', revision: 0, guesses: [] };
+  const second: Board = { ...first, id: 'second-training' };
+  await page.route('**/api/games', (route) => {
+    const request = route.request().postDataJSON();
+    expect(request).toEqual(first.status === 'WON'
+      ? { mode: 'TRAINING', previousGameId: first.id } : { mode: 'TRAINING' });
+    return route.fulfill({ json: first.status === 'WON' ? second : first });
+  });
+  await page.route('**/api/games/first-training', (route) => route.fulfill({ json: first }));
+  await page.route('**/api/games/second-training', (route) => route.fulfill({ json: second }));
+  await page.route('**/api/games/first-training/guesses', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ word: 'KISSA', expectedRevision: 0 });
+    first = { ...first, status: 'WON', revision: 1, answer: 'KISSA',
+      guesses: [{ word: 'KISSA', tiles: ['EXACT', 'EXACT', 'EXACT', 'EXACT', 'EXACT'] }] };
+    return route.fulfill({ json: first });
+  });
+  await page.goto('/?mode=training');
+  await expect(gameKeyboard(page)).toBeVisible();
+  await typeLetters(page, 'KISSA');
+  await page.keyboard.press('Enter');
+  const status = page.getByRole('status');
+  await expect(status).toBeFocused();
+  await expect(status).toContainText('Ratkaisit sanan 1. arvauksella!');
+
+  await page.reload();
+  await expect(status).toContainText('Ratkaisit sanan 1. arvauksella!');
+  await page.getByRole('button', { name: 'Uusi harjoitus' }).click();
+  await expect(draftRow(page)).toHaveText('');
+  await expect(page.getByRole('row', { name: 'Arvaus 1: KISSA' })).toHaveCount(0);
+});
+
+test('writes after background clicks, blocks paste, announces scoring, and reflows at 200% text', async ({ page }) => {
   const api = '**/api/games';
   let board = emptyBoard('known-answer', '2099-12-17');
   await page.route(api, (route) => route.fulfill({ json: board }));
   await page.route(`${api}/known-answer`, (route) => route.fulfill({ json: board }));
   await page.route(`${api}/known-answer/guesses`, (route) => {
     const submitted = route.request().postDataJSON();
-    if (submitted.word === 'TAKKO') return route.fulfill({ status: 422 });
-    expect(submitted).toEqual({ word: board.revision ? 'TAKKA' : 'KATTO', expectedRevision: board.revision });
+    if (submitted.word === 'TAKKO' || submitted.word === 'ZZZZZ') return route.fulfill({ status: 422 });
+    expect(submitted).toEqual({ word: ['KATTO', 'KISSA', 'TAKKA'][board.revision], expectedRevision: board.revision });
     if (board.revision === 0) {
       board = { ...board, revision: 1, guesses: [
         { word: 'KATTO', tiles: ['PRESENT', 'EXACT', 'PRESENT', 'ABSENT', 'ABSENT'] },
       ] };
+    } else if (board.revision === 1) {
+      board = { ...board, revision: 2, guesses: [
+        ...board.guesses, { word: 'KISSA', tiles: ['PRESENT', 'ABSENT', 'ABSENT', 'ABSENT', 'EXACT'] },
+      ] };
     } else {
-      board = { ...board, revision: 2, status: 'WON', answer: 'TAKKA', guesses: [
+      board = { ...board, revision: 3, status: 'WON', answer: 'TAKKA', guesses: [
         ...board.guesses, { word: 'TAKKA', tiles: ['EXACT', 'EXACT', 'EXACT', 'EXACT', 'EXACT'] },
       ] };
     }
@@ -41,6 +138,7 @@ test('enters one letter per tile without paste, announces scoring, and reflows a
     await expect(announcement).toHaveAttribute('aria-atomic', 'true');
   }
   await expect(grid).toBeFocused();
+  await expect(grid).toHaveAccessibleDescription('Kirjoita tai napauta kirjaimia. Lähetä Enterillä tai Arvaa-painikkeella.');
   await expect(page.getByRole('textbox')).toHaveCount(0);
   await page.keyboard.press('k');
   await expect(draft.getByRole('cell').first()).toHaveText('K');
@@ -64,10 +162,18 @@ test('enters one letter per tile without paste, announces scoring, and reflows a
   await expect(draft).toHaveText('K');
   await expect(submit).toBeDisabled();
 
-  await page.getByRole('link', { name: 'Peliohjeet' }).focus();
+  const help = page.getByRole('button', { name: 'Peliohjeet' });
+  await help.focus();
   await page.keyboard.press('a');
   await expect(draft).toHaveText('K');
-  await typeLetters(page, 'attx');
+  await page.getByText('0 / 6 arvattu').click();
+  await expect(grid).toBeFocused();
+  await page.keyboard.press('a');
+  await expect(draft).toHaveText('KA');
+  await help.focus();
+  await page.mouse.click(2, 2);
+  await expect(grid).toBeFocused();
+  for (const letter of 'ttx') await page.keyboard.press(letter);
   await expect(draft).toHaveText('KATTX');
   await page.keyboard.press('z');
   await expect(draft).toHaveText('KATTX');
@@ -110,19 +216,34 @@ test('enters one letter per tile without paste, announces scoring, and reflows a
   const tapWord = async (word: string) => {
     for (const key of word) await keyboard.getByRole('button', { name: new RegExp(`^${key}(,|$)`) }).tap();
   };
+  const result = page.getByRole('status');
+  await typeLetters(page, 'ZZZZZ');
+  await page.keyboard.press('Enter');
+  await expect(result).toContainText('Sanaa ei löydy sanalistasta.');
+  await expect(result).toBeInViewport({ ratio: 1 });
+  await expect(draft).toBeInViewport({ ratio: 1 });
+  await emptyDraft(page);
+
+  await tapWord('KISSA');
+  await submit.tap();
+  await expect(page.getByRole('row', { name: 'Arvaus 2: KISSA' })).toBeInViewport({ ratio: 1 });
+  await expect(draft).toBeInViewport({ ratio: 1 });
+
   await tapWord('TAKKO');
   await expect(draft).toHaveText('TAKKO');
   await submit.tap();
   await expect(page.getByRole('status')).toContainText('Sanaa ei löydy sanalistasta.');
+  await expect(result).toBeInViewport({ ratio: 1 });
   await expect(grid).toBeFocused();
   await expect(draft).toBeInViewport({ ratio: 1 });
   await keyboard.getByRole('button', { name: 'Poista viimeinen kirjain' }).tap();
   await tapWord('A');
-  await submit.tap();
-  await expect(page.getByRole('status')).toBeFocused();
-  await expect(page.getByRole('status')).toContainText('Päivän sana oli TAKKA.');
+  await page.keyboard.press('Enter');
+  await expect(result).toBeFocused();
+  await expect(result).toHaveCSS('outline-style', 'none');
+  await expect(result).toContainText('Päivän sana oli TAKKA.');
   await page.reload();
-  await expect(page.getByRole('status')).toContainText('Ratkaisit sanan 2. arvauksella!');
+  await expect(page.getByRole('status')).toContainText('Ratkaisit sanan 3. arvauksella!');
 });
 
 test('a late guess response preserves focus that moved away from the board', async ({ page }) => {
@@ -149,7 +270,7 @@ test('a late guess response preserves focus that moved away from the board', asy
     const sent = page.waitForRequest('**/api/games/delayed-guess/guesses', { timeout: 5_000 });
     await page.keyboard.press('Enter');
     await sent;
-    const help = page.getByRole('link', { name: 'Peliohjeet' });
+    const help = page.getByRole('button', { name: 'Peliohjeet' });
     await page.keyboard.press('Shift+Tab');
     await expect(help).toBeFocused();
     reply.release();

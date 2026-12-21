@@ -1,4 +1,4 @@
-package fi.sanapeli.daily;
+package fi.sanapeli.game;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -32,15 +32,15 @@ import static org.springframework.http.MediaType.APPLICATION_JSON_VALUE;
 
 @RestController
 @RequestMapping(path = "/api/games", produces = APPLICATION_JSON_VALUE)
-class DailyGameController {
+class GameController {
     private static final String COOKIE = "__Host-sanahetki";
     private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{43}");
     private static final SecureRandom RANDOM = new SecureRandom();
 
-    private final DailyGames games;
+    private final Games games;
     private final String previousCookieName;
 
-    DailyGameController(DailyGames games, @Value("${SANAHETKI_PREVIOUS_COOKIE_NAME:}") String previousCookieName) {
+    GameController(Games games, @Value("${SANAHETKI_PREVIOUS_COOKIE_NAME:}") String previousCookieName) {
         if (!previousCookieName.isEmpty() && !previousCookieName.matches("__Host-[A-Za-z0-9_-]+")) {
             throw new IllegalArgumentException("The previous session cookie must have a valid __Host- name");
         }
@@ -54,15 +54,17 @@ class DailyGameController {
     }
 
     @PostMapping(consumes = APPLICATION_JSON_VALUE)
-    ResponseEntity<DailyGames.GameView> start(HttpServletRequest http, @RequestBody StartRequest request) {
-        if (!"DAILY".equals(request.mode())) {
-            throw new ResponseStatusException(BAD_REQUEST, "Mode must be DAILY");
-        }
+    ResponseEntity<Games.GameView> start(HttpServletRequest http, @RequestBody StartRequest request) {
         String cookie = sessionToken(http);
         String token = validToken(cookie) ? cookie : newToken();
-        DailyGames.Started started = games.start(ownerKey(token));
+        String owner = ownerKey(token);
+        Games.Started started = switch (request.mode()) {
+            case "DAILY" -> games.startDaily(owner);
+            case "TRAINING" -> games.startTraining(owner, request.previousGameId());
+            case null, default -> throw new ResponseStatusException(BAD_REQUEST, "Mode must be DAILY or TRAINING");
+        };
         ResponseCookie identity = ResponseCookie.from(COOKIE, token).path("/").httpOnly(true)
-                .secure(true).sameSite("Lax").maxAge(DailyGames.RETENTION).build();
+                .secure(true).sameSite("Lax").maxAge(Games.RETENTION).build();
 
         var response = started.created()
                 ? ResponseEntity.created(URI.create("/api/games/" + started.game().id())) : ResponseEntity.ok();
@@ -70,12 +72,12 @@ class DailyGameController {
     }
 
     @GetMapping("/{id}")
-    DailyGames.GameView get(HttpServletRequest http, @PathVariable String id) {
+    Games.GameView get(HttpServletRequest http, @PathVariable String id) {
         return games.get(ownerKey(sessionToken(http)), id);
     }
 
     @PostMapping(path = "/{id}/guesses", consumes = APPLICATION_JSON_VALUE)
-    DailyGames.GameView guess(HttpServletRequest http, @PathVariable String id,
+    Games.GameView guess(HttpServletRequest http, @PathVariable String id,
                                @RequestBody GuessRequest request) {
         JsonNode revision = request.expectedRevision();
         if (revision == null || !revision.isInt() || revision.intValue() < 0) {
@@ -113,7 +115,7 @@ class DailyGameController {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    record StartRequest(String mode) {}
+    record StartRequest(String mode, String previousGameId) {}
 
     record GuessRequest(String word, JsonNode expectedRevision) {}
 }

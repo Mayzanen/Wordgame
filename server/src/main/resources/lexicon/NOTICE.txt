@@ -6,4 +6,3 @@ License: Creative Commons Attribution 4.0 International, https://creativecommons
 
 Changes: kept eligible five-letter headwords, excluded spelling code 100, normalized
 and uppercased the words, removed metadata and duplicates, and sorted the output.
-The curated answers are a handpicked subset of the filtered headwords.

@@ -22,6 +22,12 @@ button:disabled { cursor: default; }
   outline-offset: 3px;
 }
 
+/* These text elements receive focus for announcements. */
+.instructions h2:focus,
+.game-status:focus {
+  outline: none;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -47,7 +53,8 @@ button:disabled { cursor: default; }
   border-bottom: 1px solid var(--line);
 }
 
-.brand, .help-link { color: inherit; text-decoration: none; }
+.site-title { margin: 0; font-size: inherit; }
+.brand { color: inherit; text-decoration: none; }
 
 .brand {
   display: inline-flex;
@@ -68,52 +75,62 @@ button:disabled { cursor: default; }
 .brand-mark i:nth-child(2) { background: #d7a747; }
 .brand-mark i:nth-child(3) { border: 1px solid #797b62; background: transparent; }
 
-.help-link { font-size: 0.84rem; font-weight: 650; color: var(--muted); padding-block: 0.65rem; }
-.help-link:hover { text-decoration: underline; }
-.help-link span { margin-left: 0.25rem; }
+.mode-nav { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.mode-nav a {
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  padding: 0.44em 0.68em;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.mode-nav a:hover { text-decoration: underline; }
+.mode-nav a[aria-current='page'] {
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.help-button {
+  border: 0;
+  padding: 0.65rem 0.35rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+.help-button:hover { text-decoration: underline; }
 
 .layout {
-  display: grid;
-  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
-  grid-template-areas: 'intro game' 'instructions game';
-  column-gap: clamp(2.5rem, 7vw, 6.5rem);
-  row-gap: 2.7rem;
-  align-items: start;
-  align-content: start;
-  margin-block: clamp(2.5rem, 6.5vh, 5rem) 2.5rem;
-}
-
-.intro { grid-area: intro; align-self: end; }
-
-.intro h1 {
-  margin: 0;
-  font: 400 clamp(4.5rem, 9.4vw, 7.5rem)/0.88 var(--serif);
-  letter-spacing: -0.08em;
-}
-
-.intro h1 em { display: block; color: var(--green); font-weight: 400; }
-
-.intro p {
-  max-width: 17rem;
-  margin: 1.5rem 0 0;
-  color: var(--muted);
-  font-size: clamp(1.02rem, 1.65vw, 1.21rem);
-  line-height: 1.55;
+  max-width: 31rem;
+  margin-block: clamp(1.15rem, 4vh, 3rem) 2.5rem;
 }
 
 .instructions {
-  grid-area: instructions;
-  max-width: 19rem;
-  padding-block-start: 1rem;
-  border-top: 1px solid var(--line);
-  scroll-margin-top: 1rem;
+  width: min(100% - 24px, 26rem);
+  max-width: calc(100% - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: clamp(12px, 4vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 1.15rem;
+  background: var(--paper);
+  color: var(--ink);
 }
 
-.instructions h2 { margin: 0 0 0.8rem; font-size: 0.9rem; }
-.instructions ul { display: grid; gap: 0.45rem; list-style: none; margin: 0; padding: 0; }
+.instructions::backdrop { background: rgb(35 51 42 / 45%); }
+.instructions h2 { margin: 0; font: 700 1.6rem/1.1 var(--serif); }
+.instructions p { margin: 0.75rem 0; font-size: 0.9rem; line-height: 1.45; }
+.instructions ul { display: grid; gap: 0.45rem; list-style: none; margin: 1rem 0; padding: 0; }
 .instructions li { display: flex; align-items: center; gap: 0.6rem; color: var(--muted); font-size: 0.84rem; }
+.instructions .action { width: 100%; }
 
 .legend-mark {
+  flex: none;
   inline-size: 1.5rem;
   block-size: 1.5rem;
   display: inline-grid;
@@ -123,7 +140,6 @@ button:disabled { cursor: default; }
 }
 
 .game {
-  grid-area: game;
   min-width: 0;
   padding: clamp(0.8rem, 3vw, 1.75rem);
   background: var(--paper);
@@ -145,7 +161,7 @@ button:disabled { cursor: default; }
 }
 
 .game-header time { font-weight: 680; }
-.attempts { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.attempts { margin-inline-start: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .board {
   width: min(100%, 18.5rem);
@@ -204,14 +220,6 @@ button:disabled { cursor: default; }
 .game-status[data-error='true'] { color: #8c3d2c; }
 .game-status > strong { color: var(--ink); font-size: 1rem; }
 .answer strong { letter-spacing: 0.08em; }
-
-.guess-controls {
-  margin: 0 0 0.8rem;
-  color: var(--muted);
-  text-align: center;
-  font-size: 0.8rem;
-  line-height: 1.4;
-}
 
 .action {
   min-height: 2.65rem;
@@ -293,18 +301,7 @@ button:disabled { cursor: default; }
 @media (max-width: 52rem) {
   .site-header, .layout { width: calc(100% - 24px); }
   .site-header { min-height: 3.6rem; }
-  .layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'intro' 'game' 'instructions';
-    max-width: 33rem;
-    gap: 1.35rem;
-    margin-block-start: 1.5rem;
-  }
-  .intro h1 { font-size: clamp(3.2rem, 12vw, 4.65rem); }
-  .intro h1 em { display: inline; }
-  .intro p { max-width: none; margin-top: 0.45rem; font-size: 0.94rem; }
   .game-header { margin-bottom: 0.65rem; }
   .game { padding-inline: clamp(12px, 3vw, 24px); }
   .board { width: min(100%, 252px); gap: clamp(4px, 1.2vw, 6px); }
-  .instructions { max-width: none; }
 }

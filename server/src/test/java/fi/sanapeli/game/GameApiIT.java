@@ -1,11 +1,13 @@
-package fi.sanapeli.daily;
+package fi.sanapeli.game;
 
 import fi.sanapeli.WordGameApplication;
+import fi.sanapeli.lexicon.FinnishLexicon;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -21,9 +23,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -36,8 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class DailyGameApiIT {
+class GameApiIT {
     private static final String DAILY = "{\"mode\":\"DAILY\"}";
+    private static final String TRAINING = "{\"mode\":\"TRAINING\"}";
     private static final String TEST_DATABASE_PREFIX = "sanahetki_it_";
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final MutableClock CLOCK = new MutableClock();
@@ -45,6 +50,8 @@ class DailyGameApiIT {
     private static MongoTemplate mongo;
     private static HttpClient http;
     private static URI server;
+    @TempDir
+    private static Path wordListDirectory;
 
     @BeforeAll
     static void startServer() {
@@ -56,6 +63,7 @@ class DailyGameApiIT {
                 .registerBean("testClock", Clock.class, () -> CLOCK, definition -> definition.setPrimary(true)));
         app = application.run("--spring.mongodb.uri=" + uri, "--spring.mongodb.database=" + database,
                 "--server.address=127.0.0.1", "--server.port=0",
+                "--SANAHETKI_WORD_LIST=" + wordListDirectory.resolve("words.txt"),
                 "--SANAHETKI_PREVIOUS_COOKIE_NAME=__Host-previous-game");
         mongo = app.getBean(MongoTemplate.class);
         assertEquals(database, mongo.getDb().getName());
@@ -84,8 +92,11 @@ class DailyGameApiIT {
     void reset() {
         CLOCK.now = Instant.parse("2030-01-15T12:00:00Z");
         mongo.getCollection("games").deleteMany(new Document());
+        mongo.getCollection("training_games").deleteMany(new Document());
         mongo.getCollection("puzzles").deleteMany(new Document());
-        mongo.getCollection("puzzles").insertOne(new Document("_id", "2030-01-15").append("answer", "TAKKA"));
+        mongo.getCollection("daily_cursor").deleteMany(new Document());
+        mongo.getCollection("puzzles").insertOne(new Document("_id", "2030-01-15").append("answer", "TAKKA")
+                .append("_class", "fi.sanapeli.daily.DailyGames$Puzzle"));
     }
 
     @Test
@@ -118,6 +129,9 @@ class DailyGameApiIT {
         assertEquals("no-store", started.header("cache-control"));
         assertFalse(started.body().has("answer"));
         assertFalse(started.body().has("ownerKey"));
+        // Check a daily game carrying the type metadata written by the previous release.
+        mongo.getCollection("games").updateOne(new Document("_id", started.body().get("id").asString()),
+                new Document("$set", new Document("_class", "fi.sanapeli.daily.DailyGames$Game")));
 
         assertEquals(400, send(started.path() + "/guesses", started.cookie(), "{\"word\":\"KATTO\"}").code());
         assertEquals(422, send(started.path() + "/guesses", started.cookie(), guess("ZZZZZ", 0)).code());
@@ -136,6 +150,111 @@ class DailyGameApiIT {
         assertEquals(404, send(started.path(), stranger.cookie(), null).code());
         assertEquals(404, send(started.path() + "/guesses", stranger.cookie(), guess("KATTO", 1)).code());
         assertEquals(404, send(started.path(), null, null).code());
+    }
+
+    @Test
+    void trainingStartsIndependentlyAndReplaysWithADifferentAnswer() {
+        Reply training = send("/api/games", null, TRAINING);
+        assertEquals(201, training.code());
+        assertEquals("TRAINING", training.body().get("mode").asString());
+        assertFalse(training.body().has("puzzleDate"));
+        assertFalse(training.body().has("answer"));
+        assertEquals(0, mongo.getCollection("games").countDocuments());
+        assertEquals(training.body(), send(training.path(), training.cookie(), null).body());
+        assertEquals(404, send(training.path(), null, null).code());
+        assertEquals(404, send(training.path(), start().cookie(), null).code());
+        assertEquals(422, send(training.path() + "/guesses", training.cookie(), guess("ZZZZZ", 0)).code());
+
+        Reply daily = send("/api/games", training.cookie(), DAILY);
+        assertEquals(201, daily.code());
+        String trainingId = training.body().get("id").asString();
+        String answer = trainingAnswer(training);
+        assertTrue(app.getBean(FinnishLexicon.class).words().contains(answer));
+        Reply won = send(training.path() + "/guesses", training.cookie(), guess(answer, 0));
+        assertEquals(200, won.code());
+        assertEquals("WON", won.body().get("status").asString());
+        assertEquals(answer, won.body().get("answer").asString());
+        assertEquals(409, send(training.path() + "/guesses", training.cookie(), guess(answer, 0)).code());
+        assertEquals(daily.body(), send("/api/games", training.cookie(), DAILY).body());
+
+        Reply replay = send("/api/games", training.cookie(), """
+                {"mode":"TRAINING","previousGameId":"%s"}
+                """.formatted(trainingId));
+        assertEquals(201, replay.code());
+        assertNotEquals(training.path(), replay.path());
+        assertEquals(0, replay.body().get("revision").asInt());
+        assertFalse(replay.body().has("answer"));
+        assertNotEquals(answer, trainingAnswer(replay));
+        assertEquals(won.body(), send(training.path(), training.cookie(), null).body());
+    }
+
+    @Test
+    void anOpenTrainingRoundCrossesHelsinkiMidnightAndExpiresAfterOneDay() {
+        CLOCK.now = Instant.parse("2030-01-15T21:59:59Z");
+        Reply daily = start();
+        Reply training = send("/api/games", daily.cookie(), TRAINING);
+        assertEquals(201, training.code());
+        Instant startedAt = CLOCK.now;
+
+        CLOCK.now = startedAt.plusSeconds(1);
+        assertEquals("EXPIRED", send(daily.path(), daily.cookie(), null).body().get("status").asString());
+        String word = "KATTO".equals(trainingAnswer(training)) ? "KISSA" : "KATTO";
+        Reply scored = send(training.path() + "/guesses", daily.cookie(), guess(word, 0));
+        assertEquals(200, scored.code());
+        assertEquals("OPEN", scored.body().get("status").asString());
+        assertEquals(1, scored.body().get("revision").asInt());
+        assertFalse(scored.body().has("answer"));
+
+        CLOCK.now = startedAt.plus(Duration.ofDays(1));
+        assertEquals(404, send(training.path(), daily.cookie(), null).code());
+    }
+
+    @Test
+    void dailyCursorUsesTheFileOrderAndAdvancesOnCalendarDays() {
+        Reply existing = start();
+        assertEquals(200, send(existing.path() + "/guesses", existing.cookie(), guess("TAKKA", 0)).code());
+        assertEquals(0, mongo.getCollection("daily_cursor").countDocuments());
+
+        CLOCK.now = Instant.parse("2030-01-15T22:00:00Z");
+        Reply first = start();
+        assertFalse(first.body().has("answer"));
+        List<String> words = app.getBean(FinnishLexicon.class).words();
+        assertEquals(words.getFirst(), puzzleAnswer("2030-01-16"));
+        assertCursor("2030-01-16", 0L);
+
+        CLOCK.now = CLOCK.now.plus(Duration.ofDays(2));
+        CompletableFuture<Reply> firstStart = request("/api/games", null, DAILY);
+        CompletableFuture<Reply> secondStart = request("/api/games", null, DAILY);
+        for (Reply started : List.of(firstStart.join(), secondStart.join())) {
+            assertEquals(201, started.code());
+            assertEquals("2030-01-18", started.body().get("puzzleDate").asString());
+        }
+        assertEquals(words.get(2), puzzleAnswer("2030-01-18"));
+        assertCursor("2030-01-18", 2L);
+
+        LocalDate wrappedDate = LocalDate.parse("2030-01-16").plusDays(words.size());
+        CLOCK.now = wrappedDate.atTime(12, 0).toInstant(ZoneOffset.UTC);
+        assertEquals(wrappedDate.toString(), start().body().get("puzzleDate").asString());
+        assertEquals(words.getFirst(), puzzleAnswer(wrappedDate.toString()));
+        assertCursor(wrappedDate.toString(), words.size());
+        assertEquals("TAKKA", puzzleAnswer("2030-01-15"));
+    }
+
+    private static void assertCursor(String date, long index) {
+        assertEquals(1, mongo.getCollection("daily_cursor").countDocuments());
+        Document cursor = mongo.getCollection("daily_cursor").find().first();
+        assertEquals(date, cursor.getString("puzzleDate"));
+        assertEquals(index, cursor.getLong("wordIndex"));
+        assertFalse(cursor.containsKey("words"));
+    }
+
+    private static String puzzleAnswer(String date) {
+        return mongo.getCollection("puzzles").find(new Document("_id", date)).first().getString("answer");
+    }
+
+    private static String trainingAnswer(Reply training) {
+        String id = training.body().get("id").asString();
+        return mongo.getCollection("training_games").find(new Document("_id", id)).first().getString("trainingAnswer");
     }
 
     @Test

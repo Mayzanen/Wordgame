@@ -1,9 +1,29 @@
 services:
+  app:
+    build: .
+    environment:
+      SANAHETKI_MONGODB_URI: "${SANAHETKI_MONGODB_URI:-mongodb://mongo:27017/sanahetki?serverSelectionTimeoutMS=5000}"
+      SANAHETKI_PREVIOUS_COOKIE_NAME: "${SANAHETKI_PREVIOUS_COOKIE_NAME:-}"
+    ports:
+      - "127.0.0.1:${SANAHETKI_PORT:-8080}:8080"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      - word-data:/data
+
   mongo:
     image: mongo:8.0.40
     ports:
-      - "127.0.0.1:27017:27017"
+      - "127.0.0.1:${SANAHETKI_MONGO_PORT:-27017}:27017"
     volumes:
       - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
 volumes:
   mongo-data:
+  word-data:

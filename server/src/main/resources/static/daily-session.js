@@ -1,7 +1,11 @@
-export async function startDailyGame() {
+export function startDailyGame() {
+    return startGame("DAILY");
+}
+
+export async function startGame(mode, previousGameId) {
     const locks = navigator.locks;
     if (!locks) {
-        throw new Error("Starting a daily game requires Web Locks on HTTPS or localhost.");
+        throw new Error("Starting a game requires Web Locks on HTTPS or localhost.");
     }
 
     const signal = AbortSignal.timeout(10_000);
@@ -11,11 +15,11 @@ export async function startDailyGame() {
             method: "POST",
             credentials: "same-origin",
             headers: { Accept: "application/json", "Content-Type": "application/json" },
-            body: JSON.stringify({ mode: "DAILY" }),
+            body: JSON.stringify({ mode, previousGameId }),
             signal,
         });
         if (!response.ok) {
-            throw new Error(`Could not start the daily game (HTTP ${response.status}).`);
+            throw new Error(`Could not start the game (HTTP ${response.status}).`);
         }
         return response.json();
     });
